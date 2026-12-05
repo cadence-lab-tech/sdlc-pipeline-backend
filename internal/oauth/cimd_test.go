@@ -86,6 +86,52 @@ func serveJSON(body string, header map[string]string) http.HandlerFunc {
 	}
 }
 
+func TestParseClientDocumentAuthMethods(t *testing.T) {
+	const clientID = "https://chatgpt.com/oauth/client.json"
+	const redirect = "https://chatgpt.com/connector_platform_oauth_redirect"
+	const legacyNone = `,"token_endpoint_auth_method":"none"`
+	const legacyJWT = `,"token_endpoint_auth_method":"private_key_jwt"`
+	const methods = `,"token_endpoint_auth_methods_supported":`
+
+	for _, tc := range []struct {
+		name   string
+		fields string
+		valid  bool
+	}{
+		{"ChatGPT", legacyJWT + methods + `["none","private_key_jwt"]`, true},
+		{"ChatGPT reversed", legacyJWT + methods + `["private_key_jwt","none"]`, true},
+		{"only none", legacyJWT + methods + `["none"]`, true},
+		{"no preference", methods + `["none","private_key_jwt"]`, true},
+		{"legacy missing", "", true},
+		{"legacy none", legacyNone, true},
+		{"legacy empty", `,"token_endpoint_auth_method":""`, true},
+		{"legacy null", `,"token_endpoint_auth_method":null`, true},
+		{"legacy JWT", legacyJWT, false},
+		{"legacy secret", `,"token_endpoint_auth_method":"client_secret_basic"`, false},
+		{"no public method", legacyNone + methods + `["private_key_jwt"]`, false},
+		{"case sensitive", legacyNone + methods + `["NONE"]`, false},
+		{"empty list", legacyNone + methods + `[]`, false},
+		{"null list", legacyNone + methods + `null`, false},
+		{"string instead of list", legacyNone + methods + `"none"`, false},
+		{"mixed list", legacyNone + methods + `["none",1]`, false},
+		{"null element", legacyNone + methods + `["none",null]`, false},
+	} {
+		t.Run(tc.name, func(t *testing.T) {
+			body := fmt.Sprintf(`{"client_id":%q,"redirect_uris":[%q]%s}`, clientID, redirect, tc.fields)
+			doc, err := parseClientDocument(clientID, "chatgpt.com", []byte(body))
+			if !tc.valid {
+				if !isCategory(err, CIMDInvalid) {
+					t.Fatalf("ожидался CIMDInvalid, получено %v", err)
+				}
+				return
+			}
+			if err != nil || doc.ClientID != clientID || len(doc.RedirectURIs) != 1 || doc.RedirectURIs[0] != redirect {
+				t.Fatalf("документ: %+v %v", doc, err)
+			}
+		})
+	}
+}
+
 // AC-6: документ загружен, проверен и лежит в кэше по max-age.
 func TestFetchClientDocument(t *testing.T) {
 	stub, f, _ := newCIMDStub(t)
