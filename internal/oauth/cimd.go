@@ -295,10 +295,43 @@ func ForbiddenAddr(a netip.Addr) bool {
 }
 
 type clientDocumentJSON struct {
-	ClientID                string   `json:"client_id"`
-	ClientName              string   `json:"client_name"`
-	RedirectURIs            []string `json:"redirect_uris"`
-	TokenEndpointAuthMethod string   `json:"token_endpoint_auth_method"`
+	ClientID                          string          `json:"client_id"`
+	ClientName                        string          `json:"client_name"`
+	RedirectURIs                      []string        `json:"redirect_uris"`
+	TokenEndpointAuthMethod           string          `json:"token_endpoint_auth_method"`
+	TokenEndpointAuthMethodsSupported json.RawMessage `json:"token_endpoint_auth_methods_supported"`
+}
+
+func (d clientDocumentJSON) validateAuthMethods() error {
+	if d.TokenEndpointAuthMethodsSupported == nil {
+		if d.TokenEndpointAuthMethod == "" || d.TokenEndpointAuthMethod == publicClientAuthMethod {
+			return nil
+		}
+		return errors.New("клиент не публичный")
+	}
+
+	// При наличии списка старое поле — предпочтение. Указатели позволяют
+	// отличить null внутри массива от строки и проверить весь список.
+	var methods []*string
+	if err := json.Unmarshal(d.TokenEndpointAuthMethodsSupported, &methods); err != nil {
+		return err
+	}
+	if methods == nil {
+		return errors.New("token_endpoint_auth_methods_supported должен быть массивом строк")
+	}
+	public := false
+	for _, method := range methods {
+		if method == nil {
+			return errors.New("token_endpoint_auth_methods_supported должен быть массивом строк")
+		}
+		if *method == publicClientAuthMethod {
+			public = true
+		}
+	}
+	if !public {
+		return errors.New("клиент не поддерживает публичный обмен кода")
+	}
+	return nil
 }
 
 func parseClientDocument(clientID, host string, body []byte) (ClientDocument, error) {
@@ -317,8 +350,8 @@ func parseClientDocument(clientID, host string, body []byte) (ClientDocument, er
 			return ClientDocument{}, cimdFail(CIMDInvalid, err)
 		}
 	}
-	if raw.TokenEndpointAuthMethod != "" && raw.TokenEndpointAuthMethod != "none" {
-		return ClientDocument{}, cimdFail(CIMDInvalid, errors.New("клиент не публичный"))
+	if err := raw.validateAuthMethods(); err != nil {
+		return ClientDocument{}, cimdFail(CIMDInvalid, err)
 	}
 	name := CleanName(raw.ClientName)
 	if name == "" {
