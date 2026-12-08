@@ -682,6 +682,79 @@ func TestOAuthCIMD(t *testing.T) {
 	}
 }
 
+func TestOAuthCIMDPublicMethods(t *testing.T) {
+	f := newOAuthFixture(t, oauthSetup{enabled: true})
+	// Домен example.com соответствует сертификату локальной TLS-заглушки.
+	const redirect = "https://chatgpt.com/connector_platform_oauth_redirect"
+	const mcpPath = "/mcp/projects/SDLC"
+	resource := oauthIssuer + mcpPath
+	verifier, challenge := pkcePair("cimd-public")
+	setDocument := func(preferred, supported string) {
+		f.cimd.mu.Lock()
+		defer f.cimd.mu.Unlock()
+		f.cimd.body = fmt.Sprintf(`{"client_id":%q,"client_name":"ChatGPT","redirect_uris":[%q],
+			"token_endpoint_auth_method":%q,"token_endpoint_auth_methods_supported":%s}`,
+			cimdClientID, redirect, preferred, supported)
+	}
+	rejectAuthorize := func(callback string) {
+		t.Helper()
+		before := f.oauthRows()
+		rec := f.authorize(defaultAuthz(cimdClientID, callback, challenge, resource))
+		if rec.Code != http.StatusBadRequest || rec.Header().Get("Location") != "" ||
+			!strings.HasPrefix(rec.Header().Get("Content-Type"), "text/html") || f.oauthRows() != before {
+			t.Fatalf("ожидался локальный отказ без записи OAuth, статус %d", rec.Code)
+		}
+	}
+	setDocument("none", `["private_key_jwt"]`)
+	rejectAuthorize(redirect)
+	if f.cimd.count() != 1 {
+		t.Fatal("CIMD-документ не был прочитан")
+	}
+
+	setDocument("private_key_jwt", `["none","private_key_jwt"]`)
+	rejectAuthorize(redirect + "/different")
+	params := defaultAuthz(cimdClientID, redirect, challenge, resource)
+	beforeGrants := f.count("SELECT count(*) FROM oauth_grants")
+	id := f.requestID(f.authorize(params))
+	status, out := f.jsonCall("POST", "/v1/oauth/requests/"+id, f.alice, map[string]any{"decision": "deny"})
+	denied, err := url.Parse(fmt.Sprint(out["redirect_uri"]))
+	if status != http.StatusOK || err != nil || denied.Query().Get("error") != "access_denied" ||
+		denied.Query().Get("code") != "" || f.count("SELECT count(*) FROM oauth_grants") != beforeGrants {
+		t.Fatalf("отказ в согласии, статус %d", status)
+	}
+
+	id = f.requestID(f.authorize(params))
+	status, out = f.jsonCall("POST", "/v1/oauth/requests/"+id, f.alice, map[string]any{"decision": "allow"})
+	callback, err := url.Parse(fmt.Sprint(out["redirect_uri"]))
+	if status != http.StatusOK || err != nil || callback.Query().Get("code") == "" {
+		t.Fatalf("согласие, статус %d", status)
+	}
+	code := callback.Query().Get("code")
+	callback.RawQuery = ""
+	if callback.String() != redirect {
+		t.Fatal("код возвращён на другой callback")
+	}
+	beforeExchange := f.oauthRows()
+	wrongVerifier, _ := pkcePair("different")
+	if status, out := f.exchange(cimdClientID, redirect, code, wrongVerifier); status != http.StatusBadRequest ||
+		out["error"] != "invalid_grant" || f.oauthRows() != beforeExchange {
+		t.Fatalf("неверный verifier, статус %d", status)
+	}
+	status, out = f.exchange(cimdClientID, redirect, code, verifier)
+	access, _ := out["access_token"].(string)
+	if status != http.StatusOK || access == "" {
+		t.Fatalf("обмен кода, статус %d", status)
+	}
+	grant, token := f.grantOf(access)
+	if grant.ClientID != cimdClientID || grant.ClientKind != domain.OAuthClientCIMD || grant.Resource != resource ||
+		grant.PrincipalID != f.alicePrincipal || token.ProjectKey == nil || *token.ProjectKey != "SDLC" {
+		t.Fatal("выдача не привязана к ожидаемому клиенту, пользователю и ресурсу")
+	}
+	if rec := f.mcpCall(mcpPath, access); rec.Code != http.StatusOK || !strings.Contains(rec.Body.String(), "alice") {
+		t.Fatalf("MCP whoami, статус %d", rec.Code)
+	}
+}
+
 // AC-10, AC-11: сверка redirect_uri и параметры authorize.
 func TestOAuthAuthorizeParams(t *testing.T) {
 	f := newOAuthFixture(t, oauthSetup{enabled: true})

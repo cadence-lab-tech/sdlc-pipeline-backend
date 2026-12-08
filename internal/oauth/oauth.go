@@ -26,6 +26,9 @@ const (
 // SupportedScopes — scopes_supported обоих документов метаданных.
 var SupportedScopes = []string{ScopeCadence, ScopeOffline}
 
+// publicClientAuthMethod — метод обмена кода для публичных клиентов.
+const publicClientAuthMethod = "none"
+
 // Пути метаданных и ручек. Ручки — под /v1/oauth: прокси пакета отдают
 // /v1/* в api без нового маршрута; метаданные — /.well-known, где их ищут
 // клиенты по RFC.
@@ -95,7 +98,7 @@ func ServerFor(issuer string, dcr, cimd bool) ServerMetadata {
 		ResponseTypesSupported:                 []string{"code"},
 		GrantTypesSupported:                    []string{"authorization_code", "refresh_token"},
 		CodeChallengeMethodsSupported:          []string{"S256"},
-		TokenEndpointAuthMethodsSupported:      []string{"none"},
+		TokenEndpointAuthMethodsSupported:      []string{publicClientAuthMethod},
 		RevocationEndpointAuthMethodsSupported: []string{"none"},
 		ScopesSupported:                        SupportedScopes,
 		ClientIDMetadataDocumentSupported:      cimd,
